@@ -133,7 +133,7 @@
   .cam-top { padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; }
   .cam-stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0 12px; min-height: 0; position: relative; }
   .cam-box { position: relative; width: 100%; max-height: 100%; aspect-ratio: 3/4; border-radius: 14px; overflow: hidden; background: #0E0E10; border: 1px solid #232329; }
-  #camVideo { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #camVideo { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
   #camOverlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .cam-hud { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
   .hud-pill { padding: 5px 10px; border-radius: 999px; background: rgba(0,0,0,0.68); border: 1px solid rgba(255,255,255,0.16); font-size: 11px; font-weight: 600; color: #fff; }
@@ -566,7 +566,7 @@
     return Math.max(0, 1 - err / 180);
   }
   function detectDocumentQuad(srcEl, srcW, srcH) {
-    const scale = Math.min(1, 200 / Math.max(srcW, srcH));
+    const scale = Math.min(1, 140 / Math.max(srcW, srcH));
     const w = Math.max(24, Math.round(srcW * scale)), h = Math.max(24, Math.round(srcH * scale));
     detCanvas.width = w; detCanvas.height = h;
     detCtx.drawImage(srcEl, 0, 0, w, h);
@@ -645,17 +645,24 @@
     const octx = ov.getContext('2d');
     octx.clearRect(0, 0, ov.width, ov.height);
     if (q) {
+      // Map normalized video coords to object-fit: contain box inside #camOverlay
+      const vr = v.videoWidth / v.videoHeight, or = ov.width / ov.height;
+      const rw = vr > or ? ov.width : ov.height * vr;
+      const rh = vr > or ? ov.width / vr : ov.height;
+      const ox = (ov.width - rw) * 0.5, oy = (ov.height - rh) * 0.5;
+      const mapPt = pt => ({ x: ox + pt.x * rw, y: oy + pt.y * rh });
+      const mp = q.map(mapPt);
       st.textContent = webAuto ? 'Hold steady' : 'Page detected';
       st.classList.add('locked');
       octx.beginPath();
-      octx.moveTo(q[0].x * ov.width, q[0].y * ov.height);
-      q.slice(1).forEach(pt => octx.lineTo(pt.x * ov.width, pt.y * ov.height));
+      octx.moveTo(mp[0].x, mp[0].y);
+      mp.slice(1).forEach(pt => octx.lineTo(pt.x, pt.y));
       octx.closePath();
       octx.fillStyle = webAuto ? 'rgba(16,185,129,0.16)' : 'rgba(59,130,246,0.14)';
       octx.fill();
       octx.lineWidth = 3; octx.strokeStyle = webAuto ? '#10B981' : '#3B82F6'; octx.stroke();
-      q.forEach(pt => {
-        octx.beginPath(); octx.arc(pt.x * ov.width, pt.y * ov.height, 6, 0, Math.PI * 2);
+      mp.forEach(pt => {
+        octx.beginPath(); octx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
         octx.fillStyle = '#fff'; octx.fill(); octx.lineWidth = 2.5; octx.stroke();
       });
       if (webAuto) {
@@ -708,7 +715,7 @@
       v.srcObject = camStream;
       v.style.filter = camFilter === 'bw' ? 'grayscale(1) contrast(1.45) brightness(1.06)' : (camFilter === 'enhanced' ? 'contrast(1.18) brightness(1.08)' : 'none');
       if (edgeTimer) clearInterval(edgeTimer);
-      edgeTimer = setInterval(runLiveEdgeLoop, 90);
+      edgeTimer = setInterval(runLiveEdgeLoop, 140);
     } catch {
       document.getElementById('camStatus').textContent = 'Using File Picker';
       document.getElementById(purpose === 'ocr' ? 'ocrCamInput' : 'camInput').click();
@@ -717,28 +724,31 @@
   function snapFromVideo() {
     const v = document.getElementById('camVideo');
     if (!v.videoWidth || !v.videoHeight) return;
-    const fl = document.getElementById('camFlash'); fl.classList.add('fire'); setTimeout(() => fl.classList.remove('fire'), 90);
-    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
-    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-    const dataUrl = c.toDataURL('image/jpeg', 0.88);
+    const fl = document.getElementById('camFlash'); fl.classList.add('fire'); setTimeout(() => fl.classList.remove('fire'), 65);
+    const snapCorners = smoothQuad ? smoothQuad.map(p => ({ ...p })) : [{x:0.03,y:0.03},{x:0.97,y:0.03},{x:0.97,y:0.97},{x:0.03,y:0.97}];
+    const maxCap = 1600;
+    const sc = Math.min(1, maxCap / Math.max(v.videoWidth, v.videoHeight));
+    const cw = Math.round(v.videoWidth * sc), ch = Math.round(v.videoHeight * sc);
+    const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    c.getContext('2d').drawImage(v, 0, 0, cw, ch);
     if (camPurpose === 'ocr') {
       stopCameraStream();
       go('ocr');
-      c.toBlob(blob => runOcr(blob), 'image/jpeg', 0.9);
+      c.toBlob(blob => runOcr(blob), 'image/jpeg', 0.85);
       return;
     }
-    const snapCorners = smoothQuad ? smoothQuad.map(p => ({ ...p })) : [{x:0.03,y:0.03},{x:0.97,y:0.03},{x:0.97,y:0.97},{x:0.03,y:0.97}];
-    const img = new Image();
-    img.onload = () => {
-      pages.push({
-        img, dataUrl, filter: camFilter, rot: 0,
-        corners: snapCorners,
-        marks: []
-      });
-      document.getElementById('camCountBtn').textContent = `${pages.length} Pages`;
-      saveDraft();
-    };
-    img.src = dataUrl;
+    const pendingCount = pages.length + 1;
+    document.getElementById('camCountBtn').textContent = `${pendingCount} Pages`;
+    setTimeout(() => {
+      const dataUrl = c.toDataURL('image/jpeg', 0.82);
+      const img = new Image();
+      img.onload = () => {
+        pages.push({ img, dataUrl, filter: camFilter, rot: 0, corners: snapCorners, marks: [] });
+        document.getElementById('camCountBtn').textContent = `${pages.length} Pages`;
+        saveDraft();
+      };
+      img.src = dataUrl;
+    }, 0);
   }
   function openGalleryOptions() { document.getElementById('galModal').classList.add('show'); }
   function setGalFilter(f) { galFilter = f; document.querySelectorAll('[data-gf]').forEach(b => b.classList.toggle('active', b.dataset.gf === f)); }
@@ -832,9 +842,11 @@
       const card = document.createElement('div');
       card.className = 'pcard' + (selected.has(i) ? ' sel' : '');
       const fCss = p.filter === 'bw' ? 'grayscale(1) contrast(1.45) brightness(1.06)' : (p.filter === 'enhanced' ? 'contrast(1.18) brightness(1.08)' : 'none');
+      // Render real cropped preview thumbnail matching p.corners
+      const thumbUrl = makeCroppedThumbUrl(p);
       card.innerHTML = `
         <div class="pthumb">
-          <img src="${p.dataUrl}" style="filter:${fCss}; transform:rotate(${p.rot}deg)" alt="Page ${i+1}">
+          <img src="${thumbUrl}" style="filter:${fCss}; transform:rotate(${p.rot}deg)" alt="Page ${i+1}">
           <span class="tag">${p.filter.toUpperCase()}</span>
           <span class="pnum">${i+1}</span>
         </div>
@@ -848,6 +860,18 @@
       card.onclick = () => { if (inSel) toggleSel(i); else openEdit(i); };
       g.appendChild(card);
     });
+  }
+  function makeCroppedThumbUrl(p) {
+    if (!p.corners || p.corners.length !== 4) return p.dataUrl;
+    const xs = p.corners.map(c => c.x), ys = p.corners.map(c => c.y);
+    const minX = Math.max(0, Math.min(...xs)), maxX = Math.min(1, Math.max(...xs));
+    const minY = Math.max(0, Math.min(...ys)), maxY = Math.min(1, Math.max(...ys));
+    const sx = minX * p.img.width, sy = minY * p.img.height;
+    const sw = Math.max(1, (maxX - minX) * p.img.width), sh = Math.max(1, (maxY - minY) * p.img.height);
+    const sc = Math.min(1, 320 / Math.max(sw, sh));
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(sw * sc)); c.height = Math.max(1, Math.round(sh * sc));
+    c.getContext('2d').drawImage(p.img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.72);
   }
   function toggleSel(i) { selected.has(i) ? selected.delete(i) : selected.add(i); renderGrid(); }
   function cutSelected() { clipboard = pages.filter((_, i) => selected.has(i)); pages = pages.filter((_, i) => !selected.has(i)); selected.clear(); saveDraft(); renderGrid(); }
@@ -1053,7 +1077,7 @@
       pages = []; selected.clear();
       recents = recents.filter(r => r.kind !== 'draft');
       finishExport(count);
-    }, 100);
+    }, 16);
   }
   function finishExport(pageCount) {
     const kb = Math.max(1, Math.round(lastPdfBlob.size / 1024));
