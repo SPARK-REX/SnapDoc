@@ -861,17 +861,85 @@
       g.appendChild(card);
     });
   }
+  function warpQuadToCanvas(img, corners, maxSide) {
+    // True 4-point homography perspective warp (Gaussian elimination, zero dependencies)
+    const W = img.width, H = img.height;
+    const src = corners.map(c => ({ x: c.x * W, y: c.y * H }));
+    const topW = Math.hypot(src[1].x - src[0].x, src[1].y - src[0].y);
+    const botW = Math.hypot(src[2].x - src[3].x, src[2].y - src[3].y);
+    const leftH = Math.hypot(src[3].x - src[0].x, src[3].y - src[0].y);
+    const rightH = Math.hypot(src[2].x - src[1].x, src[2].y - src[1].y);
+    const rawW = Math.max(1, Math.max(topW, botW));
+    const rawH = Math.max(1, Math.max(leftH, rightH));
+    const sc = Math.min(1, maxSide / Math.max(rawW, rawH));
+    const dw = Math.max(1, Math.round(rawW * sc));
+    const dh = Math.max(1, Math.round(rawH * sc));
+
+    const sScale = Math.min(1, Math.max(dw, dh) * 1.4 / Math.max(W, H));
+    const sw = Math.max(1, Math.round(W * sScale));
+    const sh = Math.max(1, Math.round(H * sScale));
+    const scv = document.createElement('canvas'); scv.width = sw; scv.height = sh;
+    const sctx = scv.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(img, 0, 0, sw, sh);
+    const sData = sctx.getImageData(0, 0, sw, sh).data;
+
+    const sPts = src.map(p => ({ x: p.x * sScale, y: p.y * sScale }));
+    const dPts = [{ x: 0, y: 0 }, { x: dw, y: 0 }, { x: dw, y: dh }, { x: 0, y: dh }];
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const xd = dPts[i].x, yd = dPts[i].y, xs = sPts[i].x, ys = sPts[i].y;
+      A.push([xd, yd, 1, 0, 0, 0, -xs * xd, -xs * yd]); b.push(xs);
+      A.push([0, 0, 0, xd, yd, 1, -ys * xd, -ys * yd]); b.push(ys);
+    }
+    const h = solve8x8(A, b);
+    const dcv = document.createElement('canvas'); dcv.width = dw; dcv.height = dh;
+    const dctx = dcv.getContext('2d');
+    if (!h) {
+      dctx.drawImage(scv, 0, 0, dw, dh);
+      return dcv;
+    }
+    const outImg = dctx.createImageData(dw, dh);
+    const oData = outImg.data;
+    const h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3], h4 = h[4], h5 = h[5], h6 = h[6], h7 = h[7];
+    let p = 0;
+    for (let y = 0; y < dh; y++) {
+      const hy1 = h1 * y + h2, hy4 = h4 * y + h5, hy7 = h7 * y + 1;
+      for (let x = 0; x < dw; x++) {
+        const denom = h6 * x + hy7;
+        const sx = Math.min(sw - 1, Math.max(0, Math.round((h0 * x + hy1) / denom)));
+        const sy = Math.min(sh - 1, Math.max(0, Math.round((h3 * x + hy4) / denom)));
+        const si = (sy * sw + sx) << 2;
+        oData[p++] = sData[si];
+        oData[p++] = sData[si + 1];
+        oData[p++] = sData[si + 2];
+        oData[p++] = 255;
+      }
+    }
+    dctx.putImageData(outImg, 0, 0);
+    return dcv;
+  }
+
+  function solve8x8(A, b) {
+    const n = 8, M = A.map((row, i) => [...row, b[i]]);
+    for (let col = 0; col < n; col++) {
+      let piv = col;
+      for (let r = col + 1; r < n; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+      if (Math.abs(M[piv][col]) < 1e-10) return null;
+      [M[col], M[piv]] = [M[piv], M[col]];
+      const div = M[col][col];
+      for (let c = col; c <= n; c++) M[col][c] /= div;
+      for (let r = 0; r < n; r++) {
+        if (r === col) continue;
+        const f = M[r][col];
+        for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
+      }
+    }
+    return M.map(row => row[n]);
+  }
+
   function makeCroppedThumbUrl(p) {
     if (!p.corners || p.corners.length !== 4) return p.dataUrl;
-    const xs = p.corners.map(c => c.x), ys = p.corners.map(c => c.y);
-    const minX = Math.max(0, Math.min(...xs)), maxX = Math.min(1, Math.max(...xs));
-    const minY = Math.max(0, Math.min(...ys)), maxY = Math.min(1, Math.max(...ys));
-    const sx = minX * p.img.width, sy = minY * p.img.height;
-    const sw = Math.max(1, (maxX - minX) * p.img.width), sh = Math.max(1, (maxY - minY) * p.img.height);
-    const sc = Math.min(1, 320 / Math.max(sw, sh));
-    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(sw * sc)); c.height = Math.max(1, Math.round(sh * sc));
-    c.getContext('2d').drawImage(p.img, sx, sy, sw, sh, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.72);
+    return warpQuadToCanvas(p.img, p.corners, 300).toDataURL('image/jpeg', 0.72);
   }
   function toggleSel(i) { selected.has(i) ? selected.delete(i) : selected.add(i); renderGrid(); }
   function cutSelected() { clipboard = pages.filter((_, i) => selected.has(i)); pages = pages.filter((_, i) => !selected.has(i)); selected.clear(); saveDraft(); renderGrid(); }
@@ -1028,16 +1096,30 @@
   function hideBanner() { document.getElementById('topBanner').classList.remove('show'); }
 
   function renderPageToJpegBytes(p, maxSide, q) {
-    const xs = p.corners.map(c => c.x), ys = p.corners.map(c => c.y);
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-    const sx = minX * p.img.width, sy = minY * p.img.height;
-    const sw = Math.max(1, (maxX - minX) * p.img.width), sh = Math.max(1, (maxY - minY) * p.img.height);
-    const sc = Math.min(1, maxSide / Math.max(sw, sh));
-    const dw = Math.max(1, Math.round(sw * sc)), dh = Math.max(1, Math.round(sh * sc));
+    const warped = (p.corners && p.corners.length === 4)
+      ? warpQuadToCanvas(p.img, p.corners, maxSide)
+      : (() => {
+          const sc = Math.min(1, maxSide / Math.max(p.img.width, p.img.height));
+          const tmp = document.createElement('canvas');
+          tmp.width = Math.max(1, Math.round(p.img.width * sc));
+          tmp.height = Math.max(1, Math.round(p.img.height * sc));
+          tmp.getContext('2d').drawImage(p.img, 0, 0, tmp.width, tmp.height);
+          return tmp;
+        })();
+
+    const rot = ((p.rot || 0) % 360 + 360) % 360;
+    const swap = rot === 90 || rot === 270;
+    const dw = swap ? warped.height : warped.width;
+    const dh = swap ? warped.width : warped.height;
     const c = document.createElement('canvas'); c.width = dw; c.height = dh;
     const x = c.getContext('2d');
+    x.save();
+    x.translate(dw / 2, dh / 2);
+    x.rotate((rot * Math.PI) / 180);
     x.filter = p.filter === 'bw' ? 'grayscale(1) contrast(1.45) brightness(1.06)' : (p.filter === 'enhanced' ? 'contrast(1.18) brightness(1.08)' : 'none');
-    x.drawImage(p.img, sx, sy, sw, sh, 0, 0, dw, dh); x.filter = 'none';
+    x.drawImage(warped, -warped.width / 2, -warped.height / 2);
+    x.restore();
+    x.filter = 'none';
     drawMarks(x, p.marks, dw, dh);
     const b64 = c.toDataURL('image/jpeg', q).split(',')[1];
     const bin = atob(b64), bytes = new Uint8Array(bin.length);
