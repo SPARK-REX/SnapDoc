@@ -384,6 +384,25 @@
     </div>
   </section>
 
+  <!-- COMBINE PDFs EDITOR -->
+  <section class="view" id="view-merge">
+    <div class="top-bar">
+      <button class="icon-btn" onclick="mergeItems=[]; mergeSelected.clear(); go('home')">‹</button>
+      <h2 id="mergeTitle">Combine PDFs (0)</h2>
+      <button class="btn-ghost" onclick="document.getElementById('pdfMergeInput').click()">+ PDF</button>
+    </div>
+    <div style="padding:6px 14px 2px; font-size:11px; color:var(--muted);">Drag cards or use ‹ › to reorder • Select to delete unwanted pages</div>
+    <div class="pgrid" id="mergeGrid"></div>
+    <div class="bottom-bar" id="mergeNormBar">
+      <button class="btn" onclick="mergeItems=[]; mergeSelected.clear(); go('home')">Cancel</button>
+      <button class="btn btn-primary" style="flex:1;" onclick="exportMergedPdfs()">Merge &amp; Export</button>
+    </div>
+    <div class="bottom-bar" id="mergeSelBar" style="display:none;">
+      <button class="btn" style="flex:1;" onclick="mergeSelected.clear(); renderMergeGrid()">Cancel</button>
+      <button class="btn btn-danger" style="flex:1;" onclick="deleteSelectedMergePages()">Delete Selected</button>
+    </div>
+  </section>
+
   <!-- QR SCANNER -->
   <section class="view" id="view-qr">
     <div class="top-bar">
@@ -519,6 +538,10 @@
   let dragOff = { x: 0, y: 0 };
   let qrStream = null;
   let qrLoop = null;
+  let mergeDocs = []; // loaded PDFLib docs
+  let mergeItems = []; // { id, docIdx, pageIdx, fileName, hue }
+  let mergeSelected = new Set();
+  let mergeDragIdx = -1;
   let camStream = null;
   let camPurpose = 'scan';
   let camFilter = 'enhanced';
@@ -800,11 +823,11 @@
     const f = e.target.files[0]; if (f) window.open(URL.createObjectURL(f), '_blank'); e.target.value = '';
   });
 
-  // Combine PDFs lazily loading pdf-lib only when requested
+  // Interactive Combine PDFs editor: load pages lazily via pdf-lib, reorder by drag, select & delete
   document.getElementById('pdfMergeInput').addEventListener('change', async e => {
     const files = [...e.target.files]; e.target.value = '';
-    if (files.length < 2) { alert('Pick at least 2 PDFs to combine.'); return; }
-    showBanner(true, 'Combining PDFs', `Merging ${files.length} files…`, 35);
+    if (!files.length) return;
+    showBanner(true, 'Loading PDFs', `Reading ${files.length} file(s)…`, 30);
     try {
       if (!window.PDFLib) {
         await new Promise((res, rej) => {
@@ -813,21 +836,90 @@
           s.onload = res; s.onerror = rej; document.head.appendChild(s);
         });
       }
-      const merged = await window.PDFLib.PDFDocument.create();
+      const hues = ['#3B82F6', '#10B981', '#F59E0B', '#A855F7', '#F43F5E', '#06B6D4'];
       for (const f of files) {
-        const src = await window.PDFLib.PDFDocument.load(await f.arrayBuffer());
-        const copied = await merged.copyPages(src, src.getPageIndices());
-        copied.forEach(p => merged.addPage(p));
+        const doc = await window.PDFLib.PDFDocument.load(await f.arrayBuffer());
+        const docIdx = mergeDocs.length;
+        mergeDocs.push(doc);
+        const hue = hues[docIdx % hues.length];
+        for (let pi = 0; pi < doc.getPageCount(); pi++) {
+          mergeItems.push({ id: `${docIdx}_${pi}_${Math.random()}`, docIdx, pageIdx: pi, fileName: f.name, hue });
+        }
       }
-      const bytes = await merged.save();
-      lastPdfBlob = new Blob([bytes], { type: 'application/pdf' });
-      lastPdfName = `Merged_${Date.now()}.pdf`;
-      finishExport(merged.getPageCount());
+      hideBanner();
+      if (mergeItems.length) { renderMergeGrid(); go('merge'); }
     } catch {
       hideBanner();
-      alert('Combine PDFs needs an internet connection once to load the merger module.');
+      alert('Combine PDFs needs internet once to load pdf-lib.');
     }
   });
+
+  function renderMergeGrid() {
+    document.getElementById('mergeTitle').textContent = `Combine PDFs (${mergeItems.length}p)`;
+    const g = document.getElementById('mergeGrid'); g.innerHTML = '';
+    const inSel = mergeSelected.size > 0;
+    document.getElementById('mergeNormBar').style.display = inSel ? 'none' : 'flex';
+    document.getElementById('mergeSelBar').style.display = inSel ? 'flex' : 'none';
+
+    mergeItems.forEach((it, idx) => {
+      const sel = mergeSelected.has(it.id);
+      const card = document.createElement('div');
+      card.className = 'pcard' + (sel ? ' sel' : '');
+      card.draggable = true;
+      card.ondragstart = () => { mergeDragIdx = idx; card.style.opacity = '0.45'; };
+      card.ondragend = () => { mergeDragIdx = -1; card.style.opacity = '1'; };
+      card.ondragover = ev => ev.preventDefault();
+      card.ondrop = ev => {
+        ev.preventDefault();
+        if (mergeDragIdx < 0 || mergeDragIdx === idx) return;
+        const [moved] = mergeItems.splice(mergeDragIdx, 1);
+        mergeItems.splice(idx, 0, moved);
+        renderMergeGrid();
+      };
+      card.innerHTML = `
+        <div class="pthumb" style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; padding:10px; background:#141418; border-top:4px solid ${it.hue};">
+          <span style="font-size:22px; font-weight:800; color:${it.hue};">${it.pageIdx + 1}</span>
+          <span style="font-size:10px; color:#A1A1AA; text-align:center; word-break:break-word; max-height:28px; overflow:hidden;">${it.fileName}</span>
+          <span class="pnum">${idx + 1}</span>
+        </div>
+        <div class="pfoot">
+          <button class="mini" onclick="event.stopPropagation(); toggleMergeSel('${it.id}')">${sel ? '✓' : '○'}</button>
+          <div style="display:flex; gap:4px;">
+            <button class="mini" ${idx === 0 ? 'disabled' : ''} onclick="event.stopPropagation(); moveMerge(${idx}, -1)">‹</button>
+            <button class="mini" ${idx === mergeItems.length - 1 ? 'disabled' : ''} onclick="event.stopPropagation(); moveMerge(${idx}, 1)">›</button>
+          </div>
+        </div>`;
+      card.onclick = () => toggleMergeSel(it.id);
+      g.appendChild(card);
+    });
+  }
+  function toggleMergeSel(id) { mergeSelected.has(id) ? mergeSelected.delete(id) : mergeSelected.add(id); renderMergeGrid(); }
+  function deleteSelectedMergePages() { mergeItems = mergeItems.filter(it => !mergeSelected.has(it.id)); mergeSelected.clear(); renderMergeGrid(); }
+  function moveMerge(i, d) {
+    const t = i + d; if (t < 0 || t >= mergeItems.length) return;
+    [mergeItems[i], mergeItems[t]] = [mergeItems[t], mergeItems[i]];
+    renderMergeGrid();
+  }
+  async function exportMergedPdfs() {
+    if (!mergeItems.length) return;
+    showBanner(true, 'Combining PDFs', `Building ${mergeItems.length} ordered page(s)…`, 55);
+    try {
+      const merged = await window.PDFLib.PDFDocument.create();
+      for (const it of mergeItems) {
+        const [copied] = await merged.copyPages(mergeDocs[it.docIdx], [it.pageIdx]);
+        merged.addPage(copied);
+      }
+      const bytes = await merged.save();
+      const count = mergeItems.length;
+      lastPdfBlob = new Blob([bytes], { type: 'application/pdf' });
+      lastPdfName = `Merged_${Math.round(Date.now() / 1000)}.pdf`;
+      mergeItems = []; mergeDocs = []; mergeSelected.clear();
+      finishExport(count);
+    } catch {
+      hideBanner();
+      alert('Failed to export merged PDF.');
+    }
+  }
 
   function renderGrid() {
     document.getElementById('revTitle').textContent = `Pages (${pages.length})`;
