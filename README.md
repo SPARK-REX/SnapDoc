@@ -4,6 +4,8 @@ A fast, private, **offline-first** document scanner built by **[SPARK-REX (Akhin
 
 Everything runs **100% locally on your device** — no uploads, no accounts, no cloud processing.
 
+try : https://spark-rex.github.io/SnapDoc/
+
 ## Features
 - **Live Camera + Auto Edge Detection:** Real-time quadrilateral detection with median-of-5 + EMA smoothing and toggleable **Auto-Capture** (`OFF` by default).
 - **Document Filters:** **Color**, **Enhanced**, and crisp **B&W** (darker text, cleaner white paper).
